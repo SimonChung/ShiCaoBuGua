@@ -7,9 +7,7 @@ import { toMarkdown } from '../src/core/recordMarkdown.js';
 import { ApiError, isValidId, readRecord, recordsDirectory, withFileLock, writeRecord } from './recordFiles.js';
 import { buildReadingContext, readingInstruction } from '../src/core/readingPrompt.js';
 
-const geminiModel = 'gemini-3.5-flash-lite';
-const generateUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' + geminiModel + ':generateContent';
-const adapters = { gemini: { model: geminiModel, generate: generateGemini } };
+const adapters = { gemini: generateGemini };
 
 function reply(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -30,16 +28,40 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function savedKey(file) {
+async function readSettings(file, provider) {
+  const defaultModel = provider.models[0].id;
   try {
-    return await readFile(file, 'utf8');
+    // 舊設定只有一行金鑰。第二行用來保存選取的模型。
+    const [apiKey, model] = (await readFile(file, 'utf8')).split(/\r?\n/);
+    return { apiKey, model: provider.models.some(item => item.id === model) ? model : defaultModel };
   } catch (error) {
-    if (error.code === 'ENOENT') return '';
+    if (error.code === 'ENOENT') return { apiKey: '', model: defaultModel };
     throw error;
   }
 }
 
-async function generateGemini(request, apiKey, context) {
+async function updateSettings(file, provider, changes) {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  return withFileLock(file, async () => {
+    const { apiKey, model } = { ...await readSettings(file, provider), ...changes };
+    const contents = model === provider.models[0].id ? apiKey : apiKey + '\n' + model;
+    if (contents) {
+      const temporary = file + '.' + randomUUID();
+      try {
+        await writeFile(temporary, contents, { flag: 'wx', mode: 0o600 });
+        await rename(temporary, file);
+      } finally {
+        await rm(temporary, { force: true });
+      }
+    } else {
+      await rm(file, { force: true });
+    }
+    return { configured: Boolean(apiKey), model };
+  }, { retries: 8, minTimeout: 15, maxTimeout: 80 });
+}
+
+async function generateGemini(request, { apiKey, model }, context) {
+  const generateUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
   try {
     const response = await request(generateUrl, {
       method: 'POST',
@@ -107,14 +129,14 @@ export function aiPlugin({
         if (req.method !== 'POST') return reply(res, 405, { error: '不支援此操作。' });
         const localOrigin = (req.socket.encrypted ? 'https://' : 'http://') + host;
         if (origin !== localOrigin) return reply(res, 403, { error: '請從本機設定頁面檢視金鑰。' });
-        return reply(res, 200, { apiKey: await savedKey(file) });
+        return reply(res, 200, await readSettings(file, provider));
       }
       if (settings && req.method === 'GET') {
-        return reply(res, 200, { configured: Boolean(await savedKey(file)) });
+        const { apiKey, model } = await readSettings(file, provider);
+        return reply(res, 200, { configured: Boolean(apiKey), model });
       }
       if (settings && req.method === 'DELETE') {
-        await rm(file, { force: true });
-        return reply(res, 200, { configured: false });
+        return reply(res, 200, await updateSettings(file, provider, { apiKey: '' }));
       }
       const saving = settings && req.method === 'PUT';
       if (req.method !== (settings ? 'PUT' : 'POST')) {
@@ -130,30 +152,30 @@ export function aiPlugin({
         return reply(res, 400, { error: '輸入資料格式有誤或過長。' });
       }
       if (saving) {
-        const key = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
-        if (!/^[\x21-\x7e]{1,4096}$/.test(key)) return reply(res, 400, { error: '請輸入有效的 API Key。' });
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        const temporary = file + '.' + randomUUID();
-        try {
-          await writeFile(temporary, key, { flag: 'wx', mode: 0o600 });
-          await rename(temporary, file);
-        } finally {
-          await rm(temporary, { force: true });
+        const changes = {};
+        if (body?.model !== undefined) {
+          if (!provider.models.some(item => item.id === body.model)) return reply(res, 400, { error: '請選擇清單中的解卦模型。' });
+          changes.model = body.model;
         }
-        return reply(res, 200, { configured: true });
+        if (body?.apiKey !== undefined || !changes.model) {
+          const key = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+          if (!/^[\x21-\x7e]{1,4096}$/.test(key)) return reply(res, 400, { error: '請輸入有效的 API Key。' });
+          changes.apiKey = key;
+        }
+        return reply(res, 200, await updateSettings(file, provider, changes));
       }
-      const apiKey = await savedKey(file);
+      const savedSettings = await readSettings(file, provider);
       const generate = async record => {
         if (record?.question != null && typeof record.question !== 'string') throw new ApiError(400, '所問之事須為文字。');
         const context = buildReadingContext(record ?? {});
         if (!context) throw new ApiError(400, '解卦需要完整的六爻。');
-        if (!apiKey) throw new ApiError(409, '請先在「設定」儲存 ' + provider.keyLabel + '。');
-        return adapter.generate(request, apiKey, context);
+        if (!savedSettings.apiKey) throw new ApiError(409, '請先在「設定」儲存 ' + provider.keyLabel + '。');
+        return adapter(request, savedSettings, context);
       };
       // 舊版用戶端及瀏覽器本機紀錄仍可使用單次解卦介面。
       if (body?.recordId === undefined) {
         const reading = await generate(body);
-        return reply(res, 200, { reading, model: adapter.model });
+        return reply(res, 200, { reading, model: savedSettings.model });
       }
 
       const id = body.recordId;
@@ -172,7 +194,7 @@ export function aiPlugin({
               current.question !== before.question || String(current.lines) !== String(before.lines) || revision(current) !== revision(before)) {
             throw new ApiError(412, '卜卦紀錄已變更，請重新查看。');
           }
-          const entry = { text, model: adapter.model, savedAt: new Date().toISOString(), revision: randomUUID() };
+          const entry = { text, model: savedSettings.model, savedAt: new Date().toISOString(), revision: randomUUID() };
           const oldSection = readingMarkdown(current.readings);
           const existingMd = current.markdown ?? toMarkdown(current);
           const baseMd = oldSection && existingMd.endsWith(oldSection) ? existingMd.slice(0, -oldSection.length) : existingMd;

@@ -7,6 +7,7 @@ import { aiPlugin } from '../server/aiPlugin.js';
 
 let directory, server, base, google;
 const record = { question: '合作應如何起步？', lines: [7, 9, 7, 7, 7, 7] };
+const defaultModel = 'gemini-3.5-flash-lite';
 
 async function start() {
   const plugin = aiPlugin({ directory, recordsDir: directory, request: google });
@@ -38,10 +39,10 @@ afterEach(async () => {
 
 it('重啟後沿用設定，更換後只使用新金鑰，每一卦獨立送出一次', async () => {
   expect((await api('reading', 'POST', record)).status).toBe(409);
-  expect(await (await api('settings', 'PUT', { apiKey: ' first-test-key ' })).json()).toEqual({ configured: true });
+  expect(await (await api('settings', 'PUT', { apiKey: ' first-test-key ' })).json()).toEqual({ configured: true, model: defaultModel });
   await stop();
   await start();
-  expect(await (await api('settings')).json()).toEqual({ configured: true });
+  expect(await (await api('settings')).json()).toEqual({ configured: true, model: defaultModel });
   google.mockImplementation(() => Response.json({
     candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '草稿', thought: true }, { text: '卦意。' }] } }],
   }));
@@ -61,7 +62,7 @@ it('重啟後沿用設定，更換後只使用新金鑰，每一卦獨立送出�
     expect(context).toContain('見龍在田，利見大人。');
     if (i) expect(context).not.toContain(record.question);
   }
-  expect(await (await api('settings', 'DELETE')).json()).toEqual({ configured: false });
+  expect(await (await api('settings', 'DELETE')).json()).toEqual({ configured: false, model: defaultModel });
   expect((await api('reading', 'POST', record)).status).toBe(409);
   expect(google).toHaveBeenCalledTimes(2);
 });
@@ -71,32 +72,56 @@ it('無效六爻與跨網站請求均不使用配額或更動設定', async () =
   expect((await api('settings', 'PUT', { apiKey: '   ' })).status).toBe(400);
   expect((await api('settings', 'PUT', { apiKey: 'a'.repeat(17000) })).status).toBe(400);
   expect((await api('reading', 'POST', { lines: [9] })).status).toBe(400);
-  expect(await (await api('settings')).json()).toEqual({ configured: false });
+  expect(await (await api('settings')).json()).toEqual({ configured: false, model: defaultModel });
   expect(google).not.toHaveBeenCalled();
 });
 
 const id = '20261129-120000';
 it('在同源設定頁讀回完整金鑰，修改後可重讀，移除後欄位清空', async () => {
   const viewKey = () => api('settings/key', 'POST', undefined, { Origin: base });
-  expect(await (await viewKey()).json()).toEqual({ apiKey: '' });
+  expect(await (await viewKey()).json()).toEqual({ apiKey: '', model: defaultModel });
   for (const apiKey of ['fixture-before', 'fixture-after']) {
     await api('settings', 'PUT', { apiKey });
     const response = await viewKey();
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ apiKey });
-    expect(await (await api('settings')).json()).toEqual({ configured: true });
+    expect(await response.json()).toEqual({ apiKey, model: defaultModel });
+    expect(await (await api('settings')).json()).toEqual({ configured: true, model: defaultModel });
   }
   expect((await api('settings/key', 'POST')).status).toBe(403);
   expect((await api('settings/key', 'POST', undefined, { Origin: 'https://example.org' })).status).toBe(403);
   expect((await api('settings/key')).status).toBe(405);
   await api('settings', 'DELETE');
-  expect(await (await viewKey()).json()).toEqual({ apiKey: '' });
+  expect(await (await viewKey()).json()).toEqual({ apiKey: '', model: defaultModel });
   expect(google).not.toHaveBeenCalled();
 });
 
 const recordFile = () => path.join(directory, id + '.json');
 const stored = async () => JSON.parse(await readFile(recordFile(), 'utf8'));
 const answer = text => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] });
+
+it('舊金鑰套用預設模型；選取模型與更換或移除金鑰可分開儲存', async () => {
+  const view = async () => (await api('settings/key', 'POST', undefined, { Origin: base })).json();
+  await writeFile(path.join(directory, 'gemini-api-key'), 'legacy-key');
+  expect(await view()).toEqual({ apiKey: 'legacy-key', model: defaultModel });
+  const model = 'gemma-4-26b-a4b-it';
+  await api('settings', 'PUT', { model });
+  await api('settings', 'PUT', { apiKey: 'replacement' });
+  await stop();
+  await start();
+  expect(await view()).toEqual({ apiKey: 'replacement', model });
+  for (const invalid of ['gemini-2.5-flash', 'gemini-4-carbon', 'gemini-3.8-flash-tts', '']) {
+    expect((await api('settings', 'PUT', { apiKey: 'discard-me', model: invalid })).status).toBe(400);
+  }
+  expect(await view()).toEqual({ apiKey: 'replacement', model });
+  expect(google).not.toHaveBeenCalled();
+  google.mockResolvedValueOnce(answer('卦意。'));
+  expect(await (await api('reading', 'POST', record)).json()).toEqual({ reading: '卦意。', model });
+  expect(google.mock.calls[0][0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent');
+  await api('settings', 'DELETE');
+  expect(await view()).toEqual({ apiKey: '', model });
+  expect((await api('reading', 'POST', record)).status).toBe(409);
+  expect(google).toHaveBeenCalledTimes(1);
+});
 
 it('舊紀錄的解讀寫入 JSON 與 Markdown，重啟後可重讀，再次成功才取代同一供應商的版本', async () => {
   await writeFile(recordFile(), JSON.stringify({ ...record, id, markdown: '原始卦辭\n\n' }));
@@ -105,7 +130,9 @@ it('舊紀錄的解讀寫入 JSON 與 Markdown，重啟後可重讀，再次成�
   expect((await api('reading', 'POST', { recordId: id })).status).toBe(200);
   const first = await stored();
   const previousRevision = first.readings.gemini.revision;
-  expect(first.readings.gemini).toMatchObject({ text: '第一版卦解。', model: expect.any(String), savedAt: expect.any(String) });
+  expect(first.readings.gemini).toMatchObject({ text: '第一版卦解。', model: defaultModel, savedAt: expect.any(String) });
+  const model = 'gemini-4-hydrogen';
+  expect((await api('settings', 'PUT', { model })).status).toBe(200);
   await stop();
   await start();
   expect((await stored()).readings).toEqual(first.readings);
@@ -117,7 +144,8 @@ it('舊紀錄的解讀寫入 JSON 與 Markdown，重啟後可重讀，再次成�
   google.mockResolvedValueOnce(answer('更新的卦解。'));
   await api('reading', 'POST', { recordId: id, previousRevision });
   const updated = await stored();
-  expect(updated.readings.gemini.text).toBe('更新的卦解。');
+  expect(updated.readings.gemini).toMatchObject({ text: '更新的卦解。', model });
+  expect(google.mock.calls.at(-1)[0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent');
   expect(updated.readings.gemini.revision).not.toBe(previousRevision);
   expect(updated.markdown).toBe('原始卦辭\n\n## Gemini 卦解\n\n更新的卦解。\n\n');
   expect(await readFile(path.join(directory, id + '.md'), 'utf8')).toBe(updated.markdown);
