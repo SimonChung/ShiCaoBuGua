@@ -1,0 +1,154 @@
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { aiPlugin } from '../server/aiPlugin.js';
+
+let directory, server, base, google;
+const record = { question: '合作應如何起步？', lines: [7, 9, 7, 7, 7, 7] };
+
+async function start() {
+  const plugin = aiPlugin({ directory, recordsDir: directory, request: google });
+  plugin.configurePreviewServer({ middlewares: { use(handler) { server = createServer(handler); } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = 'http://127.0.0.1:' + server.address().port;
+}
+
+function stop() {
+  return new Promise(resolve => server.close(resolve));
+}
+
+function api(endpoint, method = 'GET', body, headers = {}) {
+  return fetch(base + '/api/gemini/' + endpoint, {
+    method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+}
+
+beforeEach(async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'shicao-test-'));
+  google = vi.fn();
+  await start();
+});
+
+afterEach(async () => {
+  await stop();
+  await rm(directory, { recursive: true, force: true });
+});
+
+it('重啟後沿用設定，更換後只使用新金鑰，每一卦獨立送出一次', async () => {
+  expect((await api('reading', 'POST', record)).status).toBe(409);
+  expect(await (await api('settings', 'PUT', { apiKey: ' first-test-key ' })).json()).toEqual({ configured: true });
+  await stop();
+  await start();
+  expect(await (await api('settings')).json()).toEqual({ configured: true });
+  google.mockImplementation(() => Response.json({
+    candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '草稿', thought: true }, { text: '卦意。' }] } }],
+  }));
+  for (const [i, key] of ['first-test-key', 'second-test-key'].entries()) {
+    if (i) await api('settings', 'PUT', { apiKey: key });
+    const question = i ? '' : record.question;
+    expect(await (await api('reading', 'POST', { ...record, question })).json()).toMatchObject({ reading: '卦意。' });
+    const [url, options] = google.mock.calls[i];
+    expect(new URL(url).hostname).toBe('generativelanguage.googleapis.com');
+    expect(url).not.toContain(key);
+    expect(options.headers['x-goog-api-key']).toBe(key);
+    const body = JSON.parse(options.body);
+    expect(body.systemInstruction.parts[0].text).toContain('不追問');
+    expect(body.contents).toHaveLength(1);
+    const context = body.contents[0].parts[0].text;
+    expect(context).toContain('所問之事：' + (question || '未填寫'));
+    expect(context).toContain('見龍在田，利見大人。');
+    if (i) expect(context).not.toContain(record.question);
+  }
+  expect(await (await api('settings', 'DELETE')).json()).toEqual({ configured: false });
+  expect((await api('reading', 'POST', record)).status).toBe(409);
+  expect(google).toHaveBeenCalledTimes(2);
+});
+
+it('無效六爻與跨網站請求均不使用配額或更動設定', async () => {
+  expect((await api('settings', 'PUT', { apiKey: 'key' }, { Origin: 'https://example.org' })).status).toBe(403);
+  expect((await api('settings', 'PUT', { apiKey: '   ' })).status).toBe(400);
+  expect((await api('settings', 'PUT', { apiKey: 'a'.repeat(17000) })).status).toBe(400);
+  expect((await api('reading', 'POST', { lines: [9] })).status).toBe(400);
+  expect(await (await api('settings')).json()).toEqual({ configured: false });
+  expect(google).not.toHaveBeenCalled();
+});
+
+const id = '20261129-120000';
+it('在同源設定頁讀回完整金鑰，修改後可重讀，移除後欄位清空', async () => {
+  const viewKey = () => api('settings/key', 'POST', undefined, { Origin: base });
+  expect(await (await viewKey()).json()).toEqual({ apiKey: '' });
+  for (const apiKey of ['fixture-before', 'fixture-after']) {
+    await api('settings', 'PUT', { apiKey });
+    const response = await viewKey();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ apiKey });
+    expect(await (await api('settings')).json()).toEqual({ configured: true });
+  }
+  expect((await api('settings/key', 'POST')).status).toBe(403);
+  expect((await api('settings/key', 'POST', undefined, { Origin: 'https://example.org' })).status).toBe(403);
+  expect((await api('settings/key')).status).toBe(405);
+  await api('settings', 'DELETE');
+  expect(await (await viewKey()).json()).toEqual({ apiKey: '' });
+  expect(google).not.toHaveBeenCalled();
+});
+
+const recordFile = () => path.join(directory, id + '.json');
+const stored = async () => JSON.parse(await readFile(recordFile(), 'utf8'));
+const answer = text => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] });
+
+it('舊紀錄的解讀寫入 JSON 與 Markdown，重啟後可重讀，再次成功才取代同一供應商的版本', async () => {
+  await writeFile(recordFile(), JSON.stringify({ ...record, id, markdown: '原始卦辭\n\n' }));
+  await api('settings', 'PUT', { apiKey: 'test-only' });
+  google.mockResolvedValueOnce(answer('第一版卦解。'));
+  expect((await api('reading', 'POST', { recordId: id })).status).toBe(200);
+  const first = await stored();
+  const previousRevision = first.readings.gemini.revision;
+  expect(first.readings.gemini).toMatchObject({ text: '第一版卦解。', model: expect.any(String), savedAt: expect.any(String) });
+  await stop();
+  await start();
+  expect((await stored()).readings).toEqual(first.readings);
+  expect((await api('reading', 'POST', { recordId: id, previousRevision: null })).status).toBe(412);
+  expect(google).toHaveBeenCalledTimes(1);
+  google.mockResolvedValueOnce(new Response('', { status: 429 }));
+  expect((await api('reading', 'POST', { recordId: id, previousRevision })).status).toBe(429);
+  expect(await stored()).toEqual(first);
+  google.mockResolvedValueOnce(answer('更新的卦解。'));
+  await api('reading', 'POST', { recordId: id, previousRevision });
+  const updated = await stored();
+  expect(updated.readings.gemini.text).toBe('更新的卦解。');
+  expect(updated.readings.gemini.revision).not.toBe(previousRevision);
+  expect(updated.markdown).toBe('原始卦辭\n\n## Gemini 卦解\n\n更新的卦解。\n\n');
+  expect(await readFile(path.join(directory, id + '.md'), 'utf8')).toBe(updated.markdown);
+  await api('settings', 'DELETE');
+  expect(await stored()).toEqual(updated);
+});
+
+it('同一卦同一模型的並行請求只呼叫一次，生成途中刪除的紀錄不會復活', async () => {
+  await writeFile(recordFile(), JSON.stringify({ ...record, id }));
+  await api('settings', 'PUT', { apiKey: 'test-only' });
+  let finish;
+  google.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const running = api('reading', 'POST', { recordId: id });
+  await vi.waitFor(() => expect(google).toHaveBeenCalledTimes(1));
+  expect((await api('reading', 'POST', { recordId: id })).status).toBe(423);
+  await rm(recordFile());
+  finish(answer('回應'));
+  expect((await running).status).toBe(404);
+  await expect(stored()).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(google).toHaveBeenCalledTimes(1);
+});
+
+it('配額不足、上游錯誤及不完整內容只回傳可顯示的錯誤訊息', async () => {
+  await api('settings', 'PUT', { apiKey: 'test-key' });
+  google.mockResolvedValueOnce(new Response('secret detail', { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ error: { details: [{ reason: 'API_KEY_INVALID' }] } }, { status: 400 }))
+    .mockResolvedValueOnce(new Response('secret detail', { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'secret detail' }] } }] }));
+  for (const status of [429, 422, 422, 502]) {
+    const res = await api('reading', 'POST', record);
+    expect(res.status).toBe(status);
+    expect(await res.text()).not.toMatch(/secret detail|test-key/);
+  }
+});

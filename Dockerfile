@@ -14,8 +14,12 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
+COPY --from=build /app/src/core ./src/core
+COPY --from=build /app/src/utils ./src/utils
+COPY --from=build /app/src/data ./src/data
 COPY package.json vite.config.js ./
-RUN addgroup -S app && adduser -S -G app app && mkdir records && chown app:app records
+RUN addgroup -S app && adduser -S -G app app && mkdir -p records /home/app/.shicaobugua \
+    && chown app:app records /home/app/.shicaobugua && chmod 700 /home/app/.shicaobugua
 USER app
 EXPOSE 5173
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

@@ -1,15 +1,18 @@
 import React, { useState, useEffect } from 'react';
+import { useSavedRecord } from '../hooks/useSavedRecord.js';
 import { listRecords, getRecord, deleteRecord, toMarkdown, downloadFile } from '../services/records.js';
 import { formatDateTime } from '../utils/format.js';
 import { HexagramFigure } from './HexagramFigure.jsx';
 import { ReadingAiButtons } from './ReadingAiButtons.jsx';
 import { X, Search, Trash2, Download, Calendar, ArrowRight, BookOpen, HardDrive, Database } from 'lucide-react';
 
-export function HistoryDrawer({ isOpen, onClose }) {
+export function HistoryDrawer({ isOpen, onClose, onOpenSettings }) {
   const [records, setRecords] = useState([]);
   const [source, setSource] = useState('fs');
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedRecord, setSelectedRecord] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const selectedRecord = useSavedRecord(selection?.id, selection?.source);
+  const displayedSource = selection?.source || source;
   const [loading, setLoading] = useState(false);
 
   const loadData = async () => {
@@ -23,7 +26,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
   useEffect(() => {
     if (isOpen) {
       loadData();
-      setSelectedRecord(null);
+      setSelection(null);
     }
   }, [isOpen]);
 
@@ -32,7 +35,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isOpen) {
         if (selectedRecord) {
-          setSelectedRecord(null);
+          setSelection(null);
         } else {
           onClose();
         }
@@ -50,23 +53,19 @@ export function HistoryDrawer({ isOpen, onClose }) {
     return match.includes(searchTerm.toLowerCase());
   });
 
-  const handleSelectRecord = async (id) => {
-    const rec = await getRecord(id);
-    setSelectedRecord(rec);
-  };
-
-  const handleDelete = async (id, e) => {
+  const handleDelete = async (id, recordSource, e) => {
     e.stopPropagation();
     if (!confirm('確定要刪除這筆卜卦紀錄嗎？')) return;
-    await deleteRecord(id);
-    if (selectedRecord?.id === id) {
-      setSelectedRecord(null);
-    }
+    const response = await deleteRecord(id, recordSource);
+    if (!response.ok) { alert(response.error); return; }
+    if (selection?.id === id && selection.source === recordSource) setSelection(null);
     loadData();
   };
 
-  const handleDownload = (rec, type, e) => {
+  const handleDownload = async (item, type, e) => {
     if (e) e.stopPropagation();
+    const rec = await getRecord(item.id, item.source || selection?.source).catch(() => null);
+    if (!rec) { alert('無法讀取這筆卜卦紀錄。'); return; }
     if (type === 'md') {
       const md = toMarkdown(rec);
       downloadFile(md, `shicao-${rec.id}.md`, 'text/markdown;charset=utf-8');
@@ -98,7 +97,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
             </div>
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-1 text-[11px] text-muted">
-                {source === 'fs' ? (
+                {displayedSource === 'fs' ? (
                   <>
                     <HardDrive className="w-3.5 h-3.5 text-jade" />
                     <span>本機檔案 (records/)</span>
@@ -106,12 +105,12 @@ export function HistoryDrawer({ isOpen, onClose }) {
                 ) : (
                   <>
                     <Database className="w-3.5 h-3.5 text-gold" />
-                    <span>本機儲存 (localStorage)</span>
+                    <span>{displayedSource === 'mixed' ? '檔案與瀏覽器紀錄' : '本機儲存 (localStorage)'}</span>
                   </>
                 )}
               </div>
               <button
-                onClick={selectedRecord ? () => setSelectedRecord(null) : onClose}
+                onClick={selectedRecord ? () => setSelection(null) : onClose}
                 className="p-1 rounded-lg hover:bg-ink-800 text-muted hover:text-paper transition-colors cursor-pointer"
                 aria-label="關閉"
               >
@@ -143,7 +142,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button
-                    onClick={() => setSelectedRecord(null)}
+                    onClick={() => setSelection(null)}
                     className="text-xs text-gold hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     ← 返回紀錄清單
@@ -164,7 +163,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
                       <span>.json</span>
                     </button>
                     <button
-                      onClick={(e) => handleDelete(selectedRecord.id, e)}
+                      onClick={(e) => handleDelete(selectedRecord.id, selection.source, e)}
                       className="px-2 py-1 text-xs rounded bg-red-950/40 hover:bg-red-900/60 text-red-300 border border-red-800/60 flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -186,7 +185,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
                     </p>
                   </div>
 
-                  <ReadingAiButtons key={selectedRecord.id} record={selectedRecord} />
+                  <ReadingAiButtons key={selectedRecord.id} record={selectedRecord} source={selection.source} onOpenSettings={onOpenSettings} />
 
                   {/* 雙卦展示 */}
                   <div className="grid grid-cols-2 gap-3 pt-2">
@@ -253,8 +252,8 @@ export function HistoryDrawer({ isOpen, onClose }) {
                 ) : (
                   filteredRecords.map((rec) => (
                     <div
-                      key={rec.id}
-                      onClick={() => handleSelectRecord(rec.id)}
+                      key={rec.source + '/' + rec.id}
+                      onClick={() => setSelection({ id: rec.id, source: rec.source })}
                       className="p-3.5 rounded-xl bg-ink-950/60 hover:bg-ink-950 border border-ink-700/70 hover:border-gold/50 transition-all cursor-pointer space-y-2 group"
                     >
                       <div className="flex items-center justify-between text-[11px] text-muted">
@@ -271,7 +270,7 @@ export function HistoryDrawer({ isOpen, onClose }) {
                             <Download className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={(e) => handleDelete(rec.id, e)}
+                            onClick={(e) => handleDelete(rec.id, rec.source, e)}
                             className="p-1 hover:text-red-400 transition-colors"
                             title="刪除紀錄"
                           >
