@@ -1,6 +1,8 @@
 import { changedLines, findHexagram, lineLabel, movingPositions, readingGuide, toBinary } from './hexagram.js';
 
-export function buildReadingPrompt({ question, lines }) {
+export const readingInstruction = '請用繁體中文一次完成這一卦的解讀。依取辭規則白話解釋主要經文，再就所問之事說明卦意。若未填寫問題，僅解釋卦義。以純文字短段落呈現，只輸出解卦正文，不追問、不邀請對談。';
+
+export function buildReadingContext({ question, lines }) {
   if (!Array.isArray(lines) || lines.length !== 6 || !lines.every(v => [6, 7, 8, 9].includes(v))) {
     return '';
   }
@@ -18,8 +20,6 @@ export function buildReadingPrompt({ question, lines }) {
   });
 
   return [
-    '請以繁體中文解讀以下蓍草卦。先說明主要參看的經文及其白話意思，再結合所問之事，提出一到兩個可以思考或查證的問題。若未填寫問題，請就卦義解讀。請區分經文原意與情境推論。',
-    '',
     `所問之事：${question?.trim() || '未填寫'}`,
     `六爻（初爻至上爻）：${lines.join('、')}`,
     `本卦：第 ${primary.number} 卦 ${primary.fullName}。卦辭：${primary.judgment}`,
@@ -29,4 +29,9 @@ export function buildReadingPrompt({ question, lines }) {
     `取辭規則（朱熹《易學啟蒙》）：${guide.ruleName}。 ${guide.summary}`,
     ...passages,
   ].join('\n');
+}
+
+export function buildReadingPrompt(record) {
+  const context = buildReadingContext(record);
+  return context ? [readingInstruction, context].join('\n\n') : '';
 }

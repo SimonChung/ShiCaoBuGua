@@ -23,6 +23,7 @@ export function DivinationProvider({ children }) {
 
   // 自動存檔：當進入 finished 階段時自動呼叫 saveRecord
   useEffect(() => {
+    let active = true;
     if (state.phase === 'finished' && state.lines.length === 6 && !state.recordSaved) {
       const record = {
         question: state.readingQuestion,
@@ -36,11 +37,12 @@ export function DivinationProvider({ children }) {
       };
 
       saveRecord(record).then(res => {
-        if (res.ok) {
+        if (active && res.ok) {
           dispatch({ type: 'SET_RECORD_SAVED', payload: res });
         }
       });
     }
+    return () => { active = false; };
   }, [state.phase, state.lines, state.primaryHex, state.changedHex, state.movingLines, state.recordSaved, state.readingQuestion, state.startedAt, state.finishedAt, state.changes]);
 
   const startOrRestart = useCallback((question) => {

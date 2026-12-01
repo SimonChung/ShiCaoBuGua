@@ -5,11 +5,16 @@ services:
         limits:
           memory: 256M
     build: .
+    # Docker 會轉送本機連線，金鑰 API 的信任範圍由下方 loopback 綁定保障。
+    environment:
+      SHICAO_LOOPBACK_PUBLISHED: "1"
     ports:
       - "127.0.0.1:${SHICAO_PORT:-5173}:5173"
     volumes:
       - records:/app/records
+      - settings:/home/app/.shicaobugua
     restart: unless-stopped
 
 volumes:
   records:
+  settings:

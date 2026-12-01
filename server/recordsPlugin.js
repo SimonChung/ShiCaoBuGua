@@ -1,16 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const RECORDS_DIR = path.resolve(process.cwd(), 'records');
+import { recordsDirectory as RECORDS_DIR, isValidId, readRecord, withFileLock, writeRecord } from './recordFiles.js';
+import { readingMarkdown } from '../src/core/aiProviders.js';
 
 function ensureDir() {
   if (!fs.existsSync(RECORDS_DIR)) {
     fs.mkdirSync(RECORDS_DIR, { recursive: true });
   }
-}
-
-function isValidId(id) {
-  return /^\d{8}-\d{6}(-\d+)?$/.test(id);
 }
 
 function parseJsonBody(req) {
@@ -35,6 +32,7 @@ function parseJsonBody(req) {
 
 function sendJson(res, statusCode, data) {
   res.statusCode = statusCode;
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(data));
 }
@@ -102,7 +100,7 @@ function handleRecordsApi(req, res, next) {
   // POST /api/records
   if (req.method === 'POST' && !idParam) {
     parseJsonBody(req)
-      .then(body => {
+      .then(body => withFileLock(path.join(RECORDS_DIR, '.create'), () => {
         let id = body.id;
         if (!id || !isValidId(id)) {
           const now = new Date();
@@ -119,17 +117,10 @@ function handleRecordsApi(req, res, next) {
 
         body.id = finalId;
 
-        const jsonPath = path.join(RECORDS_DIR, `${finalId}.json`);
-        const mdPath = path.join(RECORDS_DIR, `${finalId}.md`);
-
-        fs.writeFileSync(jsonPath, JSON.stringify(body, null, 2), 'utf-8');
-        if (body.markdown) {
-          fs.writeFileSync(mdPath, body.markdown, 'utf-8');
-        }
-
+        writeRecord(RECORDS_DIR, body);
         return sendJson(res, 201, { ok: true, id: finalId });
-      })
-      .catch(err => sendJson(res, 400, { error: err.message }));
+      }, { retries: 8, minTimeout: 10, maxTimeout: 80 }))
+      .catch(err => sendJson(res, err.status || 400, { error: err.message }));
     return;
   }
 
@@ -139,22 +130,27 @@ function handleRecordsApi(req, res, next) {
       return sendJson(res, 400, { error: 'Invalid ID format' });
     }
     const jsonPath = path.join(RECORDS_DIR, `${idParam}.json`);
-    const mdPath = path.join(RECORDS_DIR, `${idParam}.md`);
     if (!fs.existsSync(jsonPath)) {
       return sendJson(res, 404, { error: 'Record not found' });
     }
 
     parseJsonBody(req)
-      .then(body => {
-        const existing = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
+      .then(body => withFileLock(jsonPath, () => {
+        const existing = readRecord(RECORDS_DIR, idParam);
         const updated = { ...existing, ...body, id: idParam };
-        fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
-        if (body.markdown) {
-          fs.writeFileSync(mdPath, body.markdown, 'utf-8');
+        // 解讀只由模型端點更新，舊版前端送回的紀錄不會覆蓋新版解讀。
+        if (existing.readings) {
+          updated.readings = existing.readings;
+          if (body.markdown) {
+            const oldSection = readingMarkdown(body.readings);
+            const base = oldSection && body.markdown.endsWith(oldSection) ? body.markdown.slice(0, -oldSection.length) : body.markdown;
+            updated.markdown = base + readingMarkdown(existing.readings);
+          }
         }
+        writeRecord(RECORDS_DIR, updated);
         return sendJson(res, 200, { ok: true });
-      })
-      .catch(err => sendJson(res, 400, { error: err.message }));
+      }))
+      .catch(err => sendJson(res, err.status || 400, { error: err.message }));
     return;
   }
 
@@ -166,20 +162,22 @@ function handleRecordsApi(req, res, next) {
     const jsonPath = path.join(RECORDS_DIR, `${idParam}.json`);
     const mdPath = path.join(RECORDS_DIR, `${idParam}.md`);
 
-    let deleted = false;
-    if (fs.existsSync(jsonPath)) {
-      fs.unlinkSync(jsonPath);
-      deleted = true;
-    }
-    if (fs.existsSync(mdPath)) {
-      fs.unlinkSync(mdPath);
-      deleted = true;
-    }
+    return withFileLock(jsonPath, () => {
+      let deleted = false;
+      if (fs.existsSync(jsonPath)) {
+        fs.unlinkSync(jsonPath);
+        deleted = true;
+      }
+      if (fs.existsSync(mdPath)) {
+        fs.unlinkSync(mdPath);
+        deleted = true;
+      }
 
-    if (!deleted) {
-      return sendJson(res, 404, { error: 'Record not found' });
-    }
-    return sendJson(res, 200, { ok: true });
+      if (!deleted) {
+        return sendJson(res, 404, { error: 'Record not found' });
+      }
+      return sendJson(res, 200, { ok: true });
+    }).catch(err => sendJson(res, err.status || 500, { error: err.message }));
   }
 
   return next();

@@ -1,11 +1,11 @@
 import React from 'react';
-import { History, Sparkles } from 'lucide-react';
+import { History, Settings } from 'lucide-react';
 
-export function Header({ onOpenHistory }) {
+export function Header({ onOpenHistory, onOpenSettings }) {
   return (
     <>
       <header className="bg-ink-900 px-4 sm:px-6 py-4 sm:py-5">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
+        <div className="max-w-7xl mx-auto flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center space-x-3">
             <span className="text-2xl sm:text-3xl text-gold select-none animate-pulse">☯</span>
             <div>
@@ -24,15 +24,21 @@ export function Header({ onOpenHistory }) {
             </div>
           </div>
 
-          <button
-            onClick={onOpenHistory}
-            className="flex items-center gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-ink-800 hover:bg-ink-700 text-paper border border-ink-600/80 hover:border-gold/50 transition-all text-xs sm:text-sm font-medium shadow-sm hover:text-gold cursor-pointer"
-            title="調閱歷史卜卦紀錄"
-            aria-label="調閱歷史紀錄"
-          >
-            <History className="w-4 h-4 text-gold" />
-            <span>歷史紀錄</span>
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
+            <button type="button" onClick={() => onOpenSettings()}
+              className="flex items-center gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-ink-800 hover:bg-ink-700 text-paper border border-ink-600/80 hover:border-gold/50 text-xs sm:text-sm font-medium cursor-pointer">
+              <Settings className="w-4 h-4 text-gold" /> 設定
+            </button>
+            <button
+              onClick={onOpenHistory}
+              className="flex items-center gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-ink-800 hover:bg-ink-700 text-paper border border-ink-600/80 hover:border-gold/50 transition-all text-xs sm:text-sm font-medium shadow-sm hover:text-gold cursor-pointer"
+              title="調閱歷史卜卦紀錄"
+              aria-label="調閱歷史紀錄"
+            >
+              <History className="w-4 h-4 text-gold" />
+              <span>歷史紀錄</span>
+            </button>
+          </div>
         </div>
       </header>
     </>

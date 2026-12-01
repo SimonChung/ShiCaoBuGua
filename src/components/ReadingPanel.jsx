@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
+import { useSavedRecord } from '../hooks/useSavedRecord.js';
 import { useDivination } from '../state/DivinationContext.jsx';
 import { readingGuide } from '../core/hexagram.js';
 import { toMarkdown, downloadFile } from '../services/records.js';
 import { ReadingAiButtons } from './ReadingAiButtons.jsx';
 import { Download, Copy, Check, BookOpen, AlertCircle, Sparkles } from 'lucide-react';
 
-export function ReadingPanel() {
+export function ReadingPanel({ onOpenSettings }) {
   const { state } = useDivination();
   const {
     phase,
@@ -22,13 +23,15 @@ export function ReadingPanel() {
 
   const [copied, setCopied] = useState(false);
 
+  const savedRecord = useSavedRecord(recordSaved?.id, recordSaved?.source);
+
   if (phase !== 'finished' || !primaryHex) {
     return null;
   }
 
   const guide = readingGuide(lines, primaryHex, changedHex);
 
-  const fullRecord = {
+  const fullRecord = savedRecord || {
     id: recordSaved?.id,
     question,
     startedAt,
@@ -117,7 +120,7 @@ export function ReadingPanel() {
         </div>
       </div>
 
-      <ReadingAiButtons record={fullRecord} />
+      <ReadingAiButtons key={startedAt} record={fullRecord} source={recordSaved?.source} onOpenSettings={onOpenSettings} />
 
       {/* 朱熹《易學啟蒙》解卦指引 */}
       {guide && (

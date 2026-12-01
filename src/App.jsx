@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { DivinationProvider, useDivination } from './state/DivinationContext.jsx';
 import { useStepRunner } from './hooks/useStepRunner.js';
 import { Header } from './components/Header.jsx';
+import { AiSettings } from './components/AiSettings.jsx';
 import { QuestionInput } from './components/QuestionInput.jsx';
 import { ControlBar } from './components/ControlBar.jsx';
 import { ProgressIndicator } from './components/ProgressIndicator.jsx';
@@ -16,10 +17,12 @@ function DivinationApp() {
   useStepRunner();
 
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [settingsProvider, setSettingsProvider] = useState(null);
+  const openSettings = (id = '') => setSettingsProvider(id);
 
   return (
     <div className="min-h-screen bg-ink-950 text-paper flex flex-col">
-      <Header onOpenHistory={() => setIsHistoryOpen(true)} />
+      <Header onOpenHistory={() => setIsHistoryOpen(true)} onOpenSettings={openSettings} />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5 sm:space-y-6">
         {/* 輸入所問之事 */}
@@ -45,7 +48,7 @@ function DivinationApp() {
         </div>
 
         {/* 卜卦完成解讀區（卦名、卦辭、變爻爻辭、解卦參考與匯出下載） */}
-        <ReadingPanel />
+        <ReadingPanel onOpenSettings={openSettings} />
       </main>
 
       {/* 頁尾 */}
@@ -58,8 +61,10 @@ function DivinationApp() {
       {/* 歷史紀錄抽屜 */}
       <HistoryDrawer
         isOpen={isHistoryOpen}
+        onOpenSettings={openSettings}
         onClose={() => setIsHistoryOpen(false)}
       />
+      {settingsProvider !== null && <AiSettings initialProvider={settingsProvider} onClose={() => setSettingsProvider(null)} />}
     </div>
   );
 }

@@ -1,87 +1,7 @@
-import { formatDateTime, formatLinePosition, formatLineSymbol } from '../utils/format.js';
-import { getLineName, changeLine } from '../core/yarrow.js';
-import { readingGuide } from '../core/hexagram.js';
+import { toMarkdown } from '../core/recordMarkdown.js';
+export { toMarkdown };
 
 const STORAGE_KEY = 'shicao.records';
-
-/**
- * 產生卜卦結果的 Markdown 文本
- */
-export function toMarkdown(record) {
-  const { question, startedAt, finishedAt, lines = [], changes = [], primary, changed } = record;
-  const guide = primary ? readingGuide(lines, primary, changed) : null;
-
-  const linesDesc = ['初爻', '二爻', '三爻', '四爻', '五爻', '上爻'];
-
-  let md = `# 蓍草卜卦紀錄 — ${formatDateTime(startedAt)}\n\n`;
-  md += `- **所問之事**：${question || '（未具體填寫）'}\n`;
-  md += `- **卜卦時間**：${formatDateTime(startedAt)} ～ ${formatDateTime(finishedAt)}\n\n`;
-
-  // 卦象表格（由上往下展示：上爻到初爻）
-  md += `## 卦象\n\n`;
-  md += `| 爻位 | 數值與名稱 | 本卦 | 變卦 |\n`;
-  md += `|:---:|:---|:---:|:---:|\n`;
-
-  for (let i = 5; i >= 0; i--) {
-    const val = lines[i];
-    const chVal = changeLine(val);
-    const valName = `${val} ${getLineName(val)}`;
-    const primSym = formatLineSymbol(val);
-    const chSym = changed ? formatLineSymbol(chVal) : primSym;
-    md += `| ${linesDesc[i]} | ${valName} | \`${primSym}\` | \`${chSym}\` |\n`;
-  }
-  md += `\n`;
-
-  // 本卦
-  if (primary) {
-    md += `## 本卦：第 ${primary.number} 卦 ${primary.fullName}\n\n`;
-    md += `> **卦辭**：${primary.judgment}\n\n`;
-
-    // 變爻爻辭
-    const movingLines = [];
-    lines.forEach((v, idx) => {
-      if (v === 6 || v === 9) {
-        movingLines.push({ pos: idx + 1, val: v, lineData: primary.lines[idx] });
-      }
-    });
-
-    if (movingLines.length > 0) {
-      md += `### 變爻爻辭\n\n`;
-      movingLines.forEach(({ pos, val, lineData }) => {
-        const mark = val === 9 ? '○ 老陽' : '✕ 老陰';
-        md += `- **${lineData.label}** (${mark})：${lineData.text}\n`;
-      });
-      md += `\n`;
-    }
-  }
-
-  // 變卦
-  if (changed) {
-    md += `## 變卦：第 ${changed.number} 卦 ${changed.fullName}\n\n`;
-    md += `> **卦辭**：${changed.judgment}\n\n`;
-  } else {
-    md += `## 變卦\n\n無變爻，六爻皆不變，故無變卦（以此本卦卦辭全體為主）。\n\n`;
-  }
-
-  // 解卦參考
-  if (guide) {
-    md += `## 解卦參考（朱熹《易學啟蒙》）\n\n`;
-    md += `> **${guide.ruleName}**：${guide.summary}\n\n`;
-  }
-
-  // 十八變明細
-  if (changes && changes.length > 0) {
-    md += `## 十八變明細紀錄\n\n`;
-    md += `| 爻 | 變 | 蓍數 | 左堆 | 右堆 | 左餘 | 右餘 | 歸奇 | 剩餘 |\n`;
-    md += `|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|\n`;
-    changes.forEach(c => {
-      md += `| ${linesDesc[c.line - 1]} | 第${c.change}變 | ${c.total} | ${c.left} | ${c.right} | ${c.leftRemainder} | ${c.rightRemainder} | ${c.gathered} | ${c.after} |\n`;
-    });
-    md += `\n`;
-  }
-
-  return md;
-}
 
 /**
  * 儲存紀錄（優先呼叫 API，失敗時降級至 localStorage）
@@ -106,17 +26,16 @@ export async function saveRecord(record) {
 
   // Fallback to localStorage
   try {
-    const records = getLocalRecords();
-    let id = record.id || generateId();
-    payload.id = id;
-    const existingIndex = records.findIndex(r => r.id === id);
-    if (existingIndex >= 0) {
-      records[existingIndex] = payload;
-    } else {
-      records.unshift(payload);
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    return { ok: true, id, source: 'local' };
+    return await withLocalWrite(() => {
+      const records = getLocalRecords();
+      const base = record.id || generateId();
+      let id = base;
+      let suffix = 1;
+      while (records.some(item => item.id === id)) id = base + '-' + suffix++;
+      records.unshift({ ...payload, id });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+      return { ok: true, id, source: 'local' };
+    });
   } catch (err) {
     console.error('LocalStorage save failed:', err);
     return { ok: false, error: err.message };
@@ -127,48 +46,52 @@ export async function saveRecord(record) {
  * 列出歷史紀錄
  */
 export async function listRecords() {
+  const local = getLocalRecords().map(record => ({ ...record, source: 'local' }));
   try {
-    const res = await fetch('/api/records');
+    const res = await fetch('/api/records', { cache: 'no-store' });
     if (res.ok) {
-      const data = await res.json();
-      return { records: data, source: 'fs' };
+      const remote = (await res.json()).map(record => ({ ...record, source: 'fs' }));
+      const records = [...remote, ...local].sort((a, b) => (b.startedAt || '').localeCompare(a.startedAt || ''));
+      return { records, source: local.length ? (remote.length ? 'mixed' : 'local') : 'fs' };
     }
-  } catch (err) {
-    console.warn('API list failed, falling back to localStorage:', err);
+  } catch {
+    // 服務離線時仍可調閱瀏覽器內的紀錄。
   }
-
-  const local = getLocalRecords();
-  return {
-    records: local.map(r => ({
-      id: r.id,
-      question: r.question,
-      startedAt: r.startedAt,
-      finishedAt: r.finishedAt,
-      primary: r.primary,
-      changed: r.changed,
-      movingLines: r.movingLines,
-      lines: r.lines,
-    })),
-    source: 'local',
-  };
+  return { records: local, source: 'local' };
 }
 
-/**
- * 取得單筆完整紀錄
- */
-export async function getRecord(id) {
-  try {
-    const res = await fetch(`/api/records/${id}`);
-    if (res.ok) {
-      const data = await res.json();
-      return data;
+export async function getRecord(id, source) {
+  if (source !== 'local') {
+    try {
+      const res = await fetch('/api/records/' + encodeURIComponent(id), { cache: 'no-store' });
+      if (res.ok) return await res.json();
+      if (source === 'fs' && res.status !== 404) throw new Error('無法讀取卜卦紀錄。');
+    } catch (error) {
+      if (source === 'fs') throw error;
+      // 未指定來源的舊呼叫端可沿用本機備援。
     }
-  } catch (err) {
-    console.warn('API getRecord failed, falling back to localStorage:', err);
+    if (source === 'fs') return null;
   }
+  return getLocalRecords().find(record => record.id === id) || null;
+}
 
-  const local = getLocalRecords();
-  return local.find(r => r.id === id) || null;
+function withLocalWrite(operation) {
+  return navigator.locks ? navigator.locks.request(STORAGE_KEY, operation) : operation();
+}
+
+export function saveLocalReading(id, provider, previousRevision, entry) {
+  return withLocalWrite(() => {
+    const records = getLocalRecords();
+    const record = records.find(item => item.id === id);
+    if (!record) throw new Error('找不到要儲存解卦的本機紀錄。');
+    if ((record.readings?.[provider]?.revision ?? null) !== previousRevision) {
+      throw new Error('這筆卦解已更新，請查看最新內容。');
+    }
+    record.readings = { ...record.readings, [provider]: entry };
+    record.markdown = toMarkdown(record);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+    return record;
+  });
 }
 
 /**
@@ -194,33 +117,37 @@ export async function updateRecord(id, updates) {
     console.warn('API update failed, fallback to local:', err);
   }
 
-  const local = getLocalRecords();
-  const idx = local.findIndex(r => r.id === id);
-  if (idx >= 0) {
-    local[idx] = merged;
+  return withLocalWrite(() => {
+    const local = getLocalRecords();
+    const current = local.find(record => record.id === id);
+    if (!current) return { ok: false, error: 'Not found in localStorage' };
+    const readings = current.readings;
+    Object.assign(current, updates, { id, readings });
+    current.markdown = toMarkdown(current);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(local));
     return { ok: true, source: 'local' };
-  }
-  return { ok: false, error: 'Not found in localStorage' };
+  });
 }
 
 /**
  * 刪除紀錄
  */
-export async function deleteRecord(id) {
-  try {
-    const res = await fetch(`/api/records/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      return { ok: true, source: 'fs' };
+export async function deleteRecord(id, source) {
+  if (source !== 'local') {
+    try {
+      const res = await fetch('/api/records/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (res.ok) return { ok: true, source: 'fs' };
+    } catch (err) {
+      console.warn('API delete failed:', err);
     }
-  } catch (err) {
-    console.warn('API delete failed, fallback to local:', err);
   }
 
-  const local = getLocalRecords();
-  const next = local.filter(r => r.id !== id);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  return { ok: true, source: 'local' };
+  if (source === 'fs') return { ok: false, error: '無法刪除這筆檔案紀錄。' };
+  return withLocalWrite(() => {
+    const next = getLocalRecords().filter(record => record.id !== id);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return { ok: true, source: 'local' };
+  });
 }
 
 /**
