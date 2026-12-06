@@ -81,16 +81,16 @@ export function isMoving(val) {
   return val === 6 || val === 9;
 }
 
-export function getLineName(val) {
+export function getLineName(val, { includeAlias = true } = {}) {
   switch (val) {
     case 9:
-      return '老陽（太陽）';
+      return includeAlias ? '老陽（太陽）' : '老陽';
     case 8:
       return '少陰';
     case 7:
       return '少陽';
     case 6:
-      return '老陰（太陰）';
+      return includeAlias ? '老陰（太陰）' : '老陰';
     default:
       return '';
   }
