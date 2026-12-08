@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -77,6 +77,31 @@ it('無效六爻與跨網站請求均不使用配額或更動設定', async () =
 });
 
 const id = '20261129-120000';
+it('外部入口只授權同源且持有代理權杖的解卦請求', async () => {
+  const host = 'reading.example.test';
+  const origin = 'https://' + host;
+  vi.stubEnv('SHICAO_READING_ORIGIN', origin);
+  vi.stubEnv('SHICAO_READING_PROXY_TOKEN', 'test-reading-token');
+  const headers = { Host: host, Origin: origin, 'X-Shicao-Reading-Token': 'test-reading-token' };
+  function post(action, overrides = {}) {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(base + '/api/gemini/' + action, {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', ...overrides },
+      }, res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.end(JSON.stringify(record));
+    });
+  }
+  try {
+    expect(await post('reading')).toBe(409); // 已通過驗證，測試資料夾尚未設定金鑰。
+    expect(await post('reading', { 'X-Shicao-Reading-Token': 'wrong' })).toBe(403);
+    expect(await post('reading', { Origin: 'https://other.example.test' })).toBe(403);
+    expect(await post('settings/key')).toBe(403);
+    expect(await post('settings')).toBe(403);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 it('在同源設定頁讀回完整金鑰，修改後可重讀，移除後欄位清空', async () => {
   const viewKey = () => api('settings/key', 'POST', undefined, { Origin: base });
   expect(await (await viewKey()).json()).toEqual({ apiKey: '', model: defaultModel });
