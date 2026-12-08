@@ -4,7 +4,7 @@ export async function aiRequest(providerId, endpoint, { method = 'GET', body, si
   let response;
   let data;
   try {
-    response = await fetch('/api/' + encodeURIComponent(providerId) + '/' + endpoint, {
+    response = await fetch('./api/' + encodeURIComponent(providerId) + '/' + endpoint, {
       method, signal, cache: 'no-store',
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
