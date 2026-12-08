@@ -11,7 +11,7 @@ export async function saveRecord(record) {
   const payload = { ...record, markdown: md };
 
   try {
-    const res = await fetch('/api/records', {
+    const res = await fetch('./api/records', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -48,7 +48,7 @@ export async function saveRecord(record) {
 export async function listRecords() {
   const local = getLocalRecords().map(record => ({ ...record, source: 'local' }));
   try {
-    const res = await fetch('/api/records', { cache: 'no-store' });
+    const res = await fetch('./api/records', { cache: 'no-store' });
     if (res.ok) {
       const remote = (await res.json()).map(record => ({ ...record, source: 'fs' }));
       const records = [...remote, ...local].sort((a, b) => (b.startedAt || '').localeCompare(a.startedAt || ''));
@@ -63,7 +63,7 @@ export async function listRecords() {
 export async function getRecord(id, source) {
   if (source !== 'local') {
     try {
-      const res = await fetch('/api/records/' + encodeURIComponent(id), { cache: 'no-store' });
+      const res = await fetch('./api/records/' + encodeURIComponent(id), { cache: 'no-store' });
       if (res.ok) return await res.json();
       if (source === 'fs' && res.status !== 404) throw new Error('無法讀取卜卦紀錄。');
     } catch (error) {
@@ -105,7 +105,7 @@ export async function updateRecord(id, updates) {
   merged.markdown = toMarkdown(merged);
 
   try {
-    const res = await fetch(`/api/records/${id}`, {
+    const res = await fetch(`./api/records/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(merged),
@@ -135,7 +135,7 @@ export async function updateRecord(id, updates) {
 export async function deleteRecord(id, source) {
   if (source !== 'local') {
     try {
-      const res = await fetch('/api/records/' + encodeURIComponent(id), { method: 'DELETE' });
+    const res = await fetch('./api/records/' + encodeURIComponent(id), { method: 'DELETE' });
       if (res.ok) return { ok: true, source: 'fs' };
     } catch (err) {
       console.warn('API delete failed:', err);

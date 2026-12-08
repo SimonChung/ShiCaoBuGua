@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { aiProviders, readingMarkdown } from '../src/core/aiProviders.js';
@@ -8,6 +8,16 @@ import { ApiError, isValidId, readRecord, recordsDirectory, withFileLock, writeR
 import { buildReadingContext, readingInstruction } from '../src/core/readingPrompt.js';
 
 const adapters = { gemini: generateGemini };
+
+function isTrustedReading(req, action) {
+  const origin = process.env.SHICAO_READING_ORIGIN;
+  const token = process.env.SHICAO_READING_PROXY_TOKEN;
+  if (action !== 'reading' || req.method !== 'POST' || !token || !origin ||
+      origin !== 'https://' + req.headers.host || origin !== req.headers.origin) return false;
+  const received = Buffer.from(req.headers['x-shicao-reading-token'] || '');
+  const expected = Buffer.from(token);
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
 
 function reply(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -118,9 +128,10 @@ export function aiPlugin({
     const host = req.headers.host || '';
     const origin = req.headers.origin;
     const localPeer = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+    const localSite = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) &&
+      (!origin || origin === 'http://' + host || origin === 'https://' + host);
     if ((!localPeer && process.env.SHICAO_LOOPBACK_PUBLISHED !== '1') ||
-        !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) ||
-        (origin && origin !== 'http://' + host && origin !== 'https://' + host)) {
+        (!localSite && !isTrustedReading(req, route[2]))) {
       return reply(res, 403, { error: '請從本機卜卦網站使用 AI 解卦。' });
     }
 
