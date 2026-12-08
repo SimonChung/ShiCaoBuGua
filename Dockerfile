@@ -1,5 +1,8 @@
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS base
-RUN apk add --no-cache nodejs
+# 先保留既有資料卷的 UID/GID，避免系統套件升級時占用。
+RUN addgroup -S -g 101 app && adduser -S -u 100 -G app app \
+    && apk --no-cache upgrade busybox busybox-binsh ssl_client libcrypto3 libssl3 \
+    && apk add --no-cache nodejs
 WORKDIR /app
 
 FROM base AS build
@@ -18,7 +21,7 @@ COPY --from=build /app/src/core ./src/core
 COPY --from=build /app/src/utils ./src/utils
 COPY --from=build /app/src/data ./src/data
 COPY package.json vite.config.js ./
-RUN addgroup -S app && adduser -S -G app app && mkdir -p records /home/app/.shicaobugua \
+RUN mkdir -p records /home/app/.shicaobugua \
     && chown app:app records /home/app/.shicaobugua && chmod 700 /home/app/.shicaobugua
 USER app
 EXPOSE 5173
